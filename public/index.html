@@ -9,21 +9,32 @@
   [hidden]{display:none!important}
   html,body{height:100%;overflow:hidden;font-family:system-ui,sans-serif;background:#9fc3df;color:#12314a}
   canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
-  #menu{position:fixed;inset:0;display:grid;place-items:center;background:rgba(18,49,74,.55);padding:16px}
+  #menu{position:fixed;inset:0;display:grid;place-items:safe center;overflow:auto;background:rgba(18,49,74,.55);padding:16px}
   form{background:#fff;border-radius:18px;padding:28px;width:min(360px,100%);text-align:center;display:grid;gap:14px}
   input,button{font:inherit;font-size:18px;padding:12px;border-radius:10px;border:2px solid #b9d3e8}
   button{background:#2e86de;color:#fff;border:0;font-weight:700;cursor:pointer}
   #top{position:fixed;top:10px;right:10px;background:rgba(255,255,255,.85);border-radius:12px;padding:10px 14px;min-width:150px;font-size:14px;pointer-events:none}
   p{font-size:14px;line-height:1.5}
+  #modes{display:grid;grid-template-columns:1fr 1fr;gap:8px;border:0;padding:0}
+  #modes label{border:2px solid #b9d3e8;border-radius:10px;padding:8px;cursor:pointer;font-size:14px;font-weight:700;display:grid;gap:2px}
+  #modes label:has(:checked){border-color:#2e86de;background:#e8f3fd}
+  #modes input{position:absolute;opacity:0;width:0;padding:0;border:0}
+  #modes label:focus-within{outline:3px solid #f39c12}
+  #modes small{font-weight:400;color:#52718a}
+  #about{min-height:42px}
+  #leave{position:fixed;top:10px;left:10px;font-size:14px;padding:8px 12px}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="top" hidden></div>
+<button id="leave" type="button" hidden>☰ Меню</button>
 <div id="menu">
   <form id="f">
     <h1>❄️ Сніжковий бій</h1>
     <input id="name" maxlength="14" placeholder="Твоє ім'я" autocomplete="off">
+    <fieldset id="modes" aria-label="Режим гри"></fieldset>
+    <p id="about"></p>
     <button>Грати</button>
     <p>Комп'ютер: рух WASD або стрілки, кидок мишкою.<br>Телефон: тягни пальцем ліворуч, щоб іти, торкайся праворуч, щоб кинути.</p>
     <p>Руни: ⚡ швидкість, 🔥 швидкий вогонь, 🔱 потрійний кидок, 🛡️ щит, ❤️ лікування.</p>
@@ -36,6 +47,32 @@ const cv = $('c'), ctx = cv.getContext('2d');
 let ws, myId, world = { W: 1600, H: 1000, R: 22, forts: [] }, state = { players: [], balls: [] };
 let cam = { x: 0, y: 0, s: 1 }, sent = '', stick = null;
 const keys = new Set();
+const MODES = {
+  classic: ['❄️ Класика', 'Кожен сам за себе.'],
+  teams: ['👥 Команди', 'Сині проти червоних. Перемагає команда, що перша заліпить 15 суперників.'],
+  flag: ['🚩 Прапор', 'Заберіть чужий прапор і принесіть на свою базу. Гра до 3.'],
+  rounds: ['⏱️ Раунди', '3 хвилини, перемагає той, у кого найбільше очок.'],
+  ammo: ['🎒 Запас сніжок', 'Є лише 6 сніжок. Стійте на місці, щоб зліпити нові.'],
+  forts: ['🧊 Танучі кучугури', 'Укриття тануть від влучань, а потім виростають знову.']
+};
+for (const [key, [title]] of Object.entries(MODES)) {
+  const label = document.createElement('label'), radio = document.createElement('input'), name = document.createElement('span'), count = document.createElement('small');
+  radio.type = 'radio'; radio.name = 'mode'; radio.value = key; radio.checked = key === 'classic';
+  name.textContent = title; count.id = 'n-' + key; count.textContent = 'гравців: …';
+  label.append(radio, name, count);
+  $('modes').append(label);
+}
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+const about = () => { $('about').textContent = MODES[mode()][1]; };
+$('modes').onchange = about; about();
+async function counts() {
+  if ($('menu').hidden || document.hidden) return;
+  try {
+    const data = await (await fetch('/counts')).json();
+    for (const key in MODES) $('n-' + key).textContent = 'гравців: ' + (data[key] || 0);
+  } catch {}
+}
+counts(); setInterval(counts, 3000);
 const send = o => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
 
 $('f').onsubmit = e => {
@@ -43,25 +80,34 @@ $('f').onsubmit = e => {
   if (ws && ws.readyState < 2) return;
   $('msg').textContent = 'З\'єднуємось…';
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
-  ws.onopen = () => send({ type: 'join', name: $('name').value });
+  ws.onopen = () => send({ type: 'join', name: $('name').value, mode: mode() });
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.type === 'welcome') { myId = m.id; world = m; sent = ''; $('menu').hidden = true; $('top').hidden = false; $('name').blur(); }
+    if (m.type === 'welcome') { myId = m.id; world = m; sent = ''; $('menu').hidden = true; $('top').hidden = false; $('leave').hidden = false; lastBoard = ''; $('name').blur(); }
     else if (m.type === 'state') { state = m; board(); }
   };
   ws.onclose = ev => {
-    $('menu').hidden = false; $('top').hidden = true;
+    $('menu').hidden = false; $('top').hidden = true; $('leave').hidden = true; counts();
     $('msg').textContent = ev.code === 1013 ? 'Зараз усі місця зайняті.' : 'Зв\'язок втрачено. Натисни «Грати» ще раз.';
   };
 };
 
 let lastBoard = '';
+$('leave').onclick = () => {
+  ws.onclose = ws.onmessage = null; ws.close();
+  myId = 0; keys.clear(); stick = null; shown.clear(); state = { players: [], balls: [] };
+  $('menu').hidden = false; $('top').hidden = true; $('leave').hidden = true; $('msg').textContent = '';
+  setTimeout(counts, 300);
+};
 function board() {
   const top = [...state.players].sort((a, b) => b.score - a.score).slice(0, 6);
-  const key = JSON.stringify(top.map(p => [p.name, p.score, p.id]));
+  const head = [];
+  if (state.score) head.push('Сині ' + state.score[0] + ' : ' + state.score[1] + ' Червоні');
+  if (state.time !== undefined) head.push('⏱️ ' + Math.floor(state.time / 60) + ':' + String(state.time % 60).padStart(2, '0'));
+  const key = JSON.stringify([head, top.map(p => [p.name, p.score, p.id])]);
   if (key === lastBoard) return;
   lastBoard = key;
-  $('top').replaceChildren(...top.map(p => {
+  $('top').replaceChildren(...head.map(text => { const d = document.createElement('div'); d.textContent = text; d.style.fontSize = '17px'; return d; }), ...top.map(p => {
     const d = document.createElement('div');
     d.textContent = p.name + ': ' + p.score;
     if (p.id === myId) d.style.fontWeight = '700';
@@ -114,10 +160,10 @@ function smooth(dt) {
     else if (p.id === myId) {
       const [dx, dy] = sent ? sent.split(',').map(Number) : [0, 0];
       const len = Math.max(1, Math.hypot(dx, dy)), moving = dx || dy;
-      const speed = p.fx === 'speed' ? 390 : 260;
+      const speed = p.speed;
       s.x = Math.max(world.R, Math.min(world.W - world.R, s.x + dx / len * speed * dt));
       s.y = Math.max(world.R, Math.min(world.H - world.R, s.y + dy / len * speed * dt));
-      for (const [x, y, r] of world.forts) {
+      for (const [x, y, r] of state.forts || world.forts) {
         const d = Math.hypot(s.x - x, s.y - y), min = r + world.R;
         if (d < min && d > 0) { s.x = x + (s.x - x) / d * min; s.y = y + (s.y - y) / d * min; }
       }
@@ -155,7 +201,8 @@ function draw(t) {
   ctx.save();
   ctx.scale(cam.s, cam.s); ctx.translate(-cam.x, -cam.y);
   ctx.fillStyle = '#f4f9fd'; ctx.fillRect(0, 0, world.W, world.H);
-  for (const [x, y, r] of world.forts) { circle(x + 6, y + 10, r, '#cfe0ee'); circle(x, y, r, '#dcebf7'); circle(x - r * .2, y - r * .25, r * .6, '#fff'); }
+  if (state.flags) world.bases.forEach((b, i) => { ctx.globalAlpha = .25; circle(b.x, b.y, 60, i ? '#e4572e' : '#2e86de'); ctx.globalAlpha = 1; });
+  for (const [x, y, r] of state.forts || world.forts) { circle(x + 6, y + 10, r, '#cfe0ee'); circle(x, y, r, '#dcebf7'); circle(x - r * .2, y - r * .25, r * .6, '#fff'); }
 
   ctx.textAlign = 'center';
   for (const [x, y, type] of state.runes || []) {
@@ -176,6 +223,11 @@ function draw(t) {
     for (let i = 0; i < 3; i++) circle(p.x - 12 + i * 12, p.y - world.R - 9, 4, i < p.hp && !p.down ? '#e4572e' : '#c5d3df');
     ctx.globalAlpha = 1;
   }
+  (state.flags || []).forEach(([x, y], i) => {
+    ctx.fillStyle = '#6b4a2b'; ctx.fillRect(x + 12, y - 52, 4, 56);
+    ctx.fillStyle = i ? '#e4572e' : '#2e86de';
+    ctx.beginPath(); ctx.moveTo(x + 16, y - 52); ctx.lineTo(x + 48, y - 40); ctx.lineTo(x + 16, y - 28); ctx.fill();
+  });
   for (const [x, y] of state.balls) { circle(x, y, 9, '#fff'); ctx.strokeStyle = '#6f9cc0'; ctx.lineWidth = 2; ctx.stroke(); }
   ctx.restore();
 
@@ -183,6 +235,12 @@ function draw(t) {
     ctx.fillStyle = '#12314a'; ctx.font = 'bold 18px system-ui'; ctx.textAlign = 'center';
     ctx.fillText(RUNES[me.fx][0] + ' ' + RUNES[me.fx][2] + ': ' + me.left + ' с', vw / 2, vh - 24);
   }
+  ctx.textAlign = 'center'; ctx.fillStyle = '#12314a';
+  if (me && me.ammo !== undefined) {
+    ctx.font = 'bold 18px system-ui';
+    ctx.fillText(me.ammo ? 'Сніжки: ' + '⚪'.repeat(me.ammo) : 'Сніжок немає: зупиніться!', vw / 2, vh - 52);
+  }
+  if (state.msg) { ctx.font = 'bold ' + Math.min(32, vw / 16) + 'px system-ui'; ctx.fillText(state.msg, vw / 2, vh * .2); }
   for (const f of flakes) circle(f.x * vw, ((f.y + t / 20000 * f.r / 2) % 1) * vh, f.r, 'rgba(255,255,255,.85)');
   if (stick) { circle(stick.x0, stick.y0, 50, 'rgba(18,49,74,.15)'); circle(stick.x, stick.y, 22, 'rgba(18,49,74,.35)'); }
   requestAnimationFrame(draw);
