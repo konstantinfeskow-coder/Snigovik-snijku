@@ -20,6 +20,38 @@ const server = http.createServer((req, res) => {
 const players = new Map();
 let balls = [], nextId = 1;
 
+// Руни: тривалість ефекту в секундах (лікування діє миттєво)
+const RUNES = { speed: 8, rapid: 8, triple: 8, shield: 6, heal: 0 };
+const MAX_RUNES = 4, RUNE_EVERY = 4000;
+let runes = [], nextRune = 0;
+
+function freeSpot(margin) {
+  let x, y;
+  do {
+    x = margin + Math.random() * (W - 2 * margin);
+    y = margin + Math.random() * (H - 2 * margin);
+  } while (FORTS.some(([fx, fy, r]) => Math.hypot(x - fx, y - fy) < r + margin + 10));
+  return { x, y };
+}
+
+function updateRunes(now) {
+  if (runes.length < MAX_RUNES && now >= nextRune) {
+    const types = Object.keys(RUNES);
+    runes.push({ ...freeSpot(60), type: types[Math.floor(Math.random() * types.length)] });
+    nextRune = now + RUNE_EVERY;
+  }
+  for (const p of players.values()) {
+    if (p.fx && now >= p.fxUntil) p.fx = '';
+    if (p.downUntil) continue;
+    runes = runes.filter(rune => {
+      if (Math.hypot(p.x - rune.x, p.y - rune.y) > R + 18) return true;
+      if (rune.type === 'heal') p.hp = MAX_HP;
+      else { p.fx = rune.type; p.fxUntil = now + RUNES[rune.type] * 1000; }
+      return false;
+    });
+  }
+}
+
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const num = v => Number.isFinite(v) ? v : 0;
 
@@ -29,6 +61,7 @@ function spawn(p) {
     p.y = R + Math.random() * (H - 2 * R);
   } while (FORTS.some(([x, y, r]) => Math.hypot(p.x - x, p.y - y) < r + R + 10));
   p.hp = MAX_HP;
+  p.fx = ''; p.fxUntil = 0;
   p.safeUntil = Date.now() + 1500;
 }
 
@@ -42,11 +75,13 @@ function addPlayer(name, bot = false) {
 
 function throwBall(p, tx, ty) {
   const now = Date.now();
-  if (now < p.downUntil || now - p.last < COOLDOWN) return;
+  if (now < p.downUntil || now - p.last < (p.fx === 'rapid' ? 180 : COOLDOWN)) return;
   const a = Math.atan2(ty - p.y, tx - p.x);
   p.last = now;
   p.safeUntil = 0; // хто кидає, той уже не під захистом
-  balls.push({ owner: p.id, x: p.x, y: p.y, vx: Math.cos(a) * BALL_SPEED, vy: Math.sin(a) * BALL_SPEED, t: BALL_LIFE });
+  for (const off of p.fx === 'triple' ? [-0.18, 0, 0.18] : [0]) {
+    balls.push({ owner: p.id, x: p.x, y: p.y, vx: Math.cos(a + off) * BALL_SPEED, vy: Math.sin(a + off) * BALL_SPEED, t: BALL_LIFE });
+  }
 }
 
 // Боти потрібні, щоб гравцеві наодинці було в кого кидати
@@ -77,13 +112,15 @@ function step(dt) {
     }
     if (p.bot) botThink(p);
     const len = Math.max(1, Math.hypot(p.dx, p.dy));
-    p.x = clamp(p.x + p.dx / len * SPEED * dt, R, W - R);
-    p.y = clamp(p.y + p.dy / len * SPEED * dt, R, H - R);
+    const speed = p.fx === 'speed' ? SPEED * 1.5 : SPEED;
+    p.x = clamp(p.x + p.dx / len * speed * dt, R, W - R);
+    p.y = clamp(p.y + p.dy / len * speed * dt, R, H - R);
     for (const [x, y, r] of FORTS) {
       const d = Math.hypot(p.x - x, p.y - y);
       if (d < r + R && d > 0) { p.x = x + (p.x - x) / d * (r + R); p.y = y + (p.y - y) / d * (r + R); }
     }
   }
+  updateRunes(now);
   balls = balls.filter(b => {
     b.x += b.vx * dt; b.y += b.vy * dt; b.t -= dt;
     if (b.t <= 0 || b.x < 0 || b.y < 0 || b.x > W || b.y > H) return false;
@@ -91,6 +128,7 @@ function step(dt) {
     for (const p of players.values()) {
       if (p.id === b.owner || p.downUntil || now < p.safeUntil) continue;
       if (Math.hypot(b.x - p.x, b.y - p.y) < R + 8) {
+        if (p.fx === 'shield') return false;
         if (--p.hp <= 0) {
           p.downUntil = now + 3000;
           const owner = players.get(b.owner);
@@ -139,7 +177,9 @@ setInterval(() => {
     type: 'state',
     players: [...players.values()].map(p => ({
       id: p.id, name: p.name, color: p.color, x: Math.round(p.x), y: Math.round(p.y),
-      hp: p.hp, score: p.score, down: !!p.downUntil, safe: now < p.safeUntil })),
+      hp: p.hp, score: p.score, down: !!p.downUntil, safe: now < p.safeUntil,
+      fx: p.fx, left: p.fx ? Math.ceil((p.fxUntil - now) / 1000) : 0 })),
+    runes: runes.map(r => [Math.round(r.x), Math.round(r.y), r.type]),
     balls: balls.map(b => [Math.round(b.x), Math.round(b.y)])
   });
   for (const ws of wss.clients) if (ws.readyState === 1 && ws.bufferedAmount < 65536) ws.send(state);
