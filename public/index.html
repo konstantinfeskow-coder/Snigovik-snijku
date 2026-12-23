@@ -26,6 +26,7 @@
     <input id="name" maxlength="14" placeholder="Твоє ім'я" autocomplete="off">
     <button>Грати</button>
     <p>Комп'ютер: рух WASD або стрілки, кидок мишкою.<br>Телефон: тягни пальцем ліворуч, щоб іти, торкайся праворуч, щоб кинути.</p>
+    <p>Руни: ⚡ швидкість, 🔥 швидкий вогонь, 🔱 потрійний кидок, 🛡️ щит, ❤️ лікування.</p>
     <p id="msg"></p>
   </form>
 </div>
@@ -98,13 +99,54 @@ function circle(x, y, r, fill) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fi
 
 const flakes = Array.from({ length: 90 }, () => ({ x: Math.random(), y: Math.random(), r: 1 + Math.random() * 2 }));
 
+// Свого персонажа рухаємо одразу, не чекаючи сервера; інших згладжуємо між оновленнями
+const shown = new Map();
+const RUNES = {
+  speed: ['⚡', '#f5b700', 'Швидкість'], rapid: ['🔥', '#ff6b35', 'Швидкий вогонь'],
+  triple: ['🔱', '#8e44ad', 'Потрійний кидок'], shield: ['🛡️', '#2e86de', 'Щит'], heal: ['❤️', '#e84393', 'Лікування']
+};
+let prevT = 0;
+function smooth(dt) {
+  const now = new Map();
+  const out = state.players.map(p => {
+    let s = shown.get(p.id);
+    if (!s || p.down || Math.hypot(p.x - s.x, p.y - s.y) > 250) s = { x: p.x, y: p.y };
+    else if (p.id === myId) {
+      const [dx, dy] = sent ? sent.split(',').map(Number) : [0, 0];
+      const len = Math.max(1, Math.hypot(dx, dy)), moving = dx || dy;
+      const speed = p.fx === 'speed' ? 390 : 260;
+      s.x = Math.max(world.R, Math.min(world.W - world.R, s.x + dx / len * speed * dt));
+      s.y = Math.max(world.R, Math.min(world.H - world.R, s.y + dy / len * speed * dt));
+      for (const [x, y, r] of world.forts) {
+        const d = Math.hypot(s.x - x, s.y - y), min = r + world.R;
+        if (d < min && d > 0) { s.x = x + (s.x - x) / d * min; s.y = y + (s.y - y) / d * min; }
+      }
+      // сервер відстає, тому під час руху виправляємо лише помітне розходження
+      if (!moving || Math.hypot(p.x - s.x, p.y - s.y) > 90) {
+        const k = 1 - Math.exp(-dt * (moving ? 3 : 8));
+        s.x += (p.x - s.x) * k; s.y += (p.y - s.y) * k;
+      }
+    } else {
+      const k = 1 - Math.exp(-dt * 20);
+      s.x += (p.x - s.x) * k; s.y += (p.y - s.y) * k;
+    }
+    now.set(p.id, s);
+    return { ...p, x: s.x, y: s.y };
+  });
+  shown.clear();
+  now.forEach((v, k) => shown.set(k, v));
+  return out;
+}
+
 function draw(t) {
+  const players = smooth(Math.min(0.05, (t - prevT) / 1000));
+  prevT = t;
   const dpr = devicePixelRatio || 1, vw = innerWidth, vh = innerHeight;
   if (cv.width !== Math.round(vw * dpr) || cv.height !== Math.round(vh * dpr)) { cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#9fc3df'; ctx.fillRect(0, 0, vw, vh);
 
-  const me = state.players.find(p => p.id === myId);
+  const me = players.find(p => p.id === myId);
   cam.s = Math.max(0.6, Math.min(vw / world.W, vh / world.H));
   const follow = (pos, view, size) => view >= size ? (size - view) / 2 : Math.max(0, Math.min(size - view, pos - view / 2));
   cam.x = follow(me ? me.x : world.W / 2, vw / cam.s, world.W);
@@ -116,20 +158,31 @@ function draw(t) {
   for (const [x, y, r] of world.forts) { circle(x + 6, y + 10, r, '#cfe0ee'); circle(x, y, r, '#dcebf7'); circle(x - r * .2, y - r * .25, r * .6, '#fff'); }
 
   ctx.textAlign = 'center';
-  for (const p of state.players) {
+  for (const [x, y, type] of state.runes || []) {
+    const [icon, color] = RUNES[type];
+    ctx.globalAlpha = .3; circle(x, y, 26 + Math.sin(t / 200) * 4, color); ctx.globalAlpha = 1;
+    circle(x, y, 18, '#fff'); ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = '#12314a'; ctx.font = '20px system-ui'; ctx.fillText(icon, x, y + 7);
+  }
+  for (const p of players) {
     ctx.globalAlpha = p.down ? .35 : p.safe ? .6 : 1;
     circle(p.x + 4, p.y + 8, world.R, 'rgba(0,0,0,.12)');
     circle(p.x, p.y, world.R, p.color);
     circle(p.x, p.y - 4, world.R * .55, '#ffd9b3');
     circle(p.x - 4, p.y - 6, 2, '#222'); circle(p.x + 4, p.y - 6, 2, '#222');
     ctx.fillStyle = '#12314a'; ctx.font = (p.id === myId ? 'bold ' : '') + '16px system-ui';
-    ctx.fillText(p.down ? p.name + ' ⛄' : p.name, p.x, p.y - world.R - 18);
+    ctx.fillText(p.down ? p.name + ' ⛄' : p.name + (p.fx ? ' ' + RUNES[p.fx][0] : ''), p.x, p.y - world.R - 18);
+    if (p.fx) { ctx.beginPath(); ctx.arc(p.x, p.y, world.R + 5, 0, 7); ctx.strokeStyle = RUNES[p.fx][1]; ctx.lineWidth = 4; ctx.stroke(); }
     for (let i = 0; i < 3; i++) circle(p.x - 12 + i * 12, p.y - world.R - 9, 4, i < p.hp && !p.down ? '#e4572e' : '#c5d3df');
     ctx.globalAlpha = 1;
   }
   for (const [x, y] of state.balls) { circle(x, y, 9, '#fff'); ctx.strokeStyle = '#6f9cc0'; ctx.lineWidth = 2; ctx.stroke(); }
   ctx.restore();
 
+  if (me && me.fx) {
+    ctx.fillStyle = '#12314a'; ctx.font = 'bold 18px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(RUNES[me.fx][0] + ' ' + RUNES[me.fx][2] + ': ' + me.left + ' с', vw / 2, vh - 24);
+  }
   for (const f of flakes) circle(f.x * vw, ((f.y + t / 20000 * f.r / 2) % 1) * vh, f.r, 'rgba(255,255,255,.85)');
   if (stick) { circle(stick.x0, stick.y0, 50, 'rgba(18,49,74,.15)'); circle(stick.x, stick.y, 22, 'rgba(18,49,74,.35)'); }
   requestAnimationFrame(draw);
